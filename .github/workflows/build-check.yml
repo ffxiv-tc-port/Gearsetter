@@ -5,7 +5,7 @@ name: Build Check
 # 這份設定與艦隊其他 44 個 repo 保持一致，要實際跑編譯檢查請用 workflow_dispatch 手動觸發。
 on:
   push:
-    branches: [tc-7.30]
+    branches: ['tc-*']
     paths-ignore:
       - '**.md'
       - '**/LICENSE*'

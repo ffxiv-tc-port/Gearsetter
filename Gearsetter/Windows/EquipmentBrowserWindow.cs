@@ -25,6 +25,7 @@ namespace Gearsetter.Windows;
 internal sealed class EquipmentBrowserWindow : LWindow, IDisposable
 {
     private static readonly TimeSpan MinInventoryRefreshInterval = TimeSpan.FromSeconds(2);
+    private static readonly string WidestSubstatSample = "9999 +99 " + SeIconChar.Debuff.ToIconString();
 
     private readonly GearsetterPlugin _plugin;
     private readonly IDalamudPluginInterface _pluginInterface;
@@ -201,7 +202,7 @@ internal sealed class EquipmentBrowserWindow : LWindow, IDisposable
             foreach (var substat in itemList.SubstatPriorities)
             {
                 string header = _dataHolder.StatNames.GetValueOrDefault(substat, substat.ToString());
-                ImGui.TableSetupColumn(header, ImGuiTableColumnFlags.WidthFixed, ColumnWidth(header, "9999 +99 " + SeIconChar.Debuff.ToIconString()));
+                ImGui.TableSetupColumn(header, ImGuiTableColumnFlags.WidthFixed, ColumnWidth(header, WidestSubstatSample));
             }
 
             ImGui.TableHeadersRow();

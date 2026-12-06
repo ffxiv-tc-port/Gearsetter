@@ -37,7 +37,8 @@ internal sealed class GearsetterIpc : IDisposable
             RaptureGearsetModule.GearsetItemIndex TargetSlot)>
         GetRecommendationsForGearset(byte gearsetId)
     {
-        if (gearsetId > 100)
+        // 套裝編號 0～99；100 以上（含 AutoDuty 沒有現用套裝時傳來的 255）照舊擲同型例外。
+        if (gearsetId >= 100)
             throw new ArgumentOutOfRangeException(nameof(gearsetId));
 
         var gearsetModule = RaptureGearsetModule.Instance();

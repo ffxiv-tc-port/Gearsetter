@@ -64,7 +64,6 @@ public sealed class GearsetterPlugin : IDalamudPlugin
         _pluginLog = pluginLog;
         _clientState = clientState;
         _objectTable = objectTable;
-        _gearsetterIpc = new GearsetterIpc(this, _pluginInterface, _pluginLog);
 
         Configuration? configuration = (Configuration?)_pluginInterface.GetPluginConfig();
         if (configuration == null)
@@ -99,6 +98,9 @@ public sealed class GearsetterPlugin : IDalamudPlugin
         _classJobToArrayIndex = dataManager.GetExcelSheet<ClassJob>()
             .Where(x => x.RowId > 0 && Enum.IsDefined(typeof(EClassJob), x.RowId))
             .ToDictionary(x => (EClassJob)x.RowId, x => (byte)x.ExpArrayIndex);
+
+        // IPC 最後才註冊：前面任何一步擲例外，別的插件都不會叫到半建好的實例。
+        _gearsetterIpc = new GearsetterIpc(this, _pluginInterface, _pluginLog);
     }
 
     private unsafe void TerritoryChanged(ushort territory)

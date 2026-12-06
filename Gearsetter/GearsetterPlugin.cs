@@ -141,7 +141,7 @@ public sealed class GearsetterPlugin : IDalamudPlugin
     private unsafe void ShowUpgrades(byte? level = null)
     {
         DateTime start = DateTime.Now;
-        var inventoryItems = GetAllInventoryItems();
+        InventorySnapshot inventory = TakeInventorySnapshot();
 
         var gearsetModule = RaptureGearsetModule.Instance();
         if (gearsetModule == null)
@@ -168,17 +168,25 @@ public sealed class GearsetterPlugin : IDalamudPlugin
 
         _pluginLog.Information($"Preparing gearsets took {DateTime.Now - start}");
 
+        // 背景只碰受管理快照（inventory、gearsets），不讀原生記憶體。
         Task.Run(() =>
         {
-            start = DateTime.Now;
-            bool anyUpgrade = false;
-            foreach (GearsetData gearset in gearsets)
-                anyUpgrade |= HandleGearset(gearset, inventoryItems, level);
+            try
+            {
+                start = DateTime.Now;
+                bool anyUpgrade = false;
+                foreach (GearsetData gearset in gearsets)
+                    anyUpgrade |= HandleGearset(gearset, inventory, level);
 
-            if (!anyUpgrade)
-                _chatGui.Print("All your gearsets are OK.".Loc());
+                if (!anyUpgrade)
+                    _chatGui.Print("All your gearsets are OK.".Loc());
 
-            _pluginLog.Information($"Evaluating gearsets took {DateTime.Now - start}");
+                _pluginLog.Information($"Evaluating gearsets took {DateTime.Now - start}");
+            }
+            catch (Exception e)
+            {
+                _pluginLog.Error(e, "Could not evaluate gearsets.");
+            }
         });
     }
 
@@ -197,12 +205,12 @@ public sealed class GearsetterPlugin : IDalamudPlugin
         byte? level = null)
     {
         GearsetData gearsetData = new GearsetData(_dataManager, _gearStatsCalculator, gearset, GetGearsetName(gearset));
-        Dictionary<(uint ItemId, bool Hq), List<EquipmentStats>> inventoryItems = GetAllInventoryItems();
+        InventorySnapshot inventoryItems = TakeInventorySnapshot();
         return GetRecommendedUpgrades(gearsetData, inventoryItems, level);
     }
 
     private List<RecommendedItemChange> GetRecommendedUpgrades(GearsetData gearset,
-        Dictionary<(uint ItemId, bool Hql), List<EquipmentStats>> inventoryItems, byte? level)
+        InventorySnapshot inventoryItems, byte? level)
     {
         List<RecommendedItemChange> Handle(string label,
             (EquipmentItem?, RaptureGearsetModule.GearsetItemIndex)[] gearsetItems,
@@ -246,8 +254,7 @@ public sealed class GearsetterPlugin : IDalamudPlugin
     }
 
 
-    private bool HandleGearset(GearsetData gearset,
-        Dictionary<(uint ItemId, bool Hq), List<EquipmentStats>> inventoryItems, byte? level)
+    private bool HandleGearset(GearsetData gearset, InventorySnapshot inventoryItems, byte? level)
     {
         List<RecommendedItemChange> upgrades = GetRecommendedUpgrades(gearset, inventoryItems, level);
         if (upgrades.Count == 0)
@@ -280,12 +287,11 @@ public sealed class GearsetterPlugin : IDalamudPlugin
 
     private List<RecommendedItemChange> HandleGearsetItem(string label, GearsetData gearset,
         (EquipmentItem? Item, RaptureGearsetModule.GearsetItemIndex Slot)[] gearsetItems,
-        Dictionary<(uint ItemId, bool Hq), List<EquipmentStats>> inventoryItems,
+        InventorySnapshot inventoryItems,
         EEquipSlotCategory equipSlotCategory, byte? level)
     {
         EClassJob classJob = gearset.ClassJob;
         List<RaptureGearsetModule.GearsetItemIndex> availableGearsetSlots = gearsetItems.Select(x => x.Slot).ToList();
-        var itemLists = _gameDataHolder.GetItemLists(classJob);
 
         if (equipSlotCategory == EEquipSlotCategory.None && gearsetItems.Any(x => x.Item != null))
         {
@@ -299,16 +305,14 @@ public sealed class GearsetterPlugin : IDalamudPlugin
             return [];
         }
 
-        (BaseItem? Item, RaptureGearsetModule.GearsetItemIndex Slot)[] currentItems = gearsetItems
+        // 不在該職業任何清單裡的現有裝備當成空格（null），讓那一格也能收到建議。
+        ((uint ItemId, bool Hq)? Item, RaptureGearsetModule.GearsetItemIndex Slot)[] currentItems = gearsetItems
             .Select(x =>
             {
-                if (x.Item == null)
-                    return (null, x.Slot);
+                if (x.Item == null || !_gameDataHolder.IsKnownItem(classJob, x.Item.ItemId, x.Item.Hq))
+                    return ((ValueTuple<uint, bool>?)null, x.Slot);
 
-                var baseItem = itemLists
-                    .SelectMany(y => y.Items.Where(z => x.Item.ItemId == z.ItemId && x.Item.Hq == z.Hq))
-                    .FirstOrDefault();
-                return (baseItem, x.Slot);
+                return ((x.Item.ItemId, x.Item.Hq), x.Slot);
             })
             .ToArray();
 
@@ -317,50 +321,40 @@ public sealed class GearsetterPlugin : IDalamudPlugin
             return [];
 
         if (level == null)
-            level = GetLevel(classJob);
+            level = inventoryItems.GetLevel(classJob);
 
-        try
+        var bestItems = availableList.WithInventory(inventoryItems.Items, true)
+            .Where(x => x.Level <= level)
+            .Where(x => x is Model.InventoryItem)
+            .Take(gearsetItems.Length)
+            .ToList();
+        foreach (var currentItem in currentItems)
         {
-            availableList.ApplyFromInventory(inventoryItems, true);
-
-            var bestItems = availableList.Items
-                .Where(x => x.Level <= level)
-                .Where(x => x is Model.InventoryItem)
-                .Take(gearsetItems.Length)
-                .ToList();
-            //_pluginLog.Debug(
-            //    $"{equipSlotCategory}: {string.Join("    ", currentItems.Select(x => $"{x.Item}, {x.Slot}"))}");
-            foreach (var currentItem in currentItems)
+            var foundIndex = bestItems.FindIndex(x =>
+                currentItem.Item != null && currentItem.Item.Value.ItemId == x.ItemId && currentItem.Item.Value.Hq == x.Hq);
+            if (foundIndex >= 0)
             {
-                var foundIndex = bestItems.FindIndex(x =>
-                    currentItem.Item != null && currentItem.Item.ItemId == x.ItemId && currentItem.Item.Hq == x.Hq);
-                if (foundIndex >= 0)
-                {
-                    bestItems.RemoveAt(foundIndex);
-                    availableGearsetSlots.Remove(currentItem.Slot);
-                }
+                bestItems.RemoveAt(foundIndex);
+                availableGearsetSlots.Remove(currentItem.Slot);
             }
-
-            return bestItems
-                .Select(x =>
-                {
-                    var slot = availableGearsetSlots[0];
-                    availableGearsetSlots.RemoveAt(0);
-
-                    return ToItemRecommendation(x, slot,
-                        new SeString(new TextPayload($"{label}: "))
-                            .Append(SeString.CreateItemLink(x.ItemId, x.Hq)));
-                })
-                .ToList();
         }
-        finally
-        {
-            availableList.ClearFromInventory();
-        }
+
+        return bestItems
+            .Select(x =>
+            {
+                var slot = availableGearsetSlots[0];
+                availableGearsetSlots.RemoveAt(0);
+
+                return ToItemRecommendation(x, slot,
+                    new SeString(new TextPayload($"{label}: "))
+                        .Append(SeString.CreateItemLink(x.ItemId, x.Hq)),
+                    inventoryItems);
+            })
+            .ToList();
     }
 
     private List<RecommendedItemChange> HandleOffHand(GearsetData gearset,
-        Dictionary<(uint ItemId, bool Hq), List<EquipmentStats>> inventoryItems, byte? level)
+        InventorySnapshot inventoryItems, byte? level)
     {
         var mainHand = gearset.MainHand;
         if (mainHand == null)
@@ -389,56 +383,59 @@ public sealed class GearsetterPlugin : IDalamudPlugin
     }
 
 
-    private unsafe RecommendedItemChange ToItemRecommendation(BaseItem baseItem,
-        RaptureGearsetModule.GearsetItemIndex targetSlot, SeString text)
+    /// <summary>同款同魔晶石的持有物有好幾件時，一律回第一個相符的格子（AutoDuty 的第二輪換裝靠這個行為）。</summary>
+    private static RecommendedItemChange ToItemRecommendation(BaseItem baseItem,
+        RaptureGearsetModule.GearsetItemIndex targetSlot, SeString text, InventorySnapshot inventory)
     {
-        InventoryManager* inventoryManager = InventoryManager.Instance();
-        foreach (var inventoryType in _gameDataHolder.DefaultInventoryTypes)
+        foreach (var slot in inventory.Slots)
         {
-            var container = inventoryManager->GetInventoryContainer(inventoryType);
-            for (int i = 0; i < container->Size; ++i)
-            {
-                var item = container->GetInventorySlot(i);
-                if (item != null && item->ItemId == baseItem.ItemId &&
-                    item->Flags.HasFlag(InventoryItem.ItemFlags.HighQuality) == baseItem.Hq)
-                {
-                    EquipmentStats expectedMateriaStats = baseItem.Stats;
-                    EquipmentStats actualMateriaStats = FetchMateriaStats(item);
-
-                    if (expectedMateriaStats == actualMateriaStats)
-                        return new RecommendedItemChange(item->ItemId, inventoryType, i, targetSlot, text);
-                }
-            }
+            if (slot.ItemId == baseItem.ItemId && slot.Hq == baseItem.Hq && baseItem.Stats == slot.Stats)
+                return new RecommendedItemChange(slot.ItemId, slot.Type, slot.Slot, targetSlot, text);
         }
 
         return new RecommendedItemChange(baseItem.ItemId, null, null, targetSlot, text);
     }
 
-    internal unsafe Dictionary<(uint ItemId, bool Hq), List<EquipmentStats>> GetAllInventoryItems()
+    /// <summary>只能在框架執行緒呼叫；回傳的快照可交給任何執行緒。取不到的容器略過。</summary>
+    internal unsafe InventorySnapshot TakeInventorySnapshot()
     {
         Dictionary<(uint, bool), List<EquipmentStats>> inventoryItems = new();
+        List<InventorySlot> slots = new();
         InventoryManager* inventoryManager = InventoryManager.Instance();
-        foreach (var inventoryType in _gameDataHolder.DefaultInventoryTypes)
+        if (inventoryManager != null)
         {
-            var container = inventoryManager->GetInventoryContainer(inventoryType);
-            for (int i = 0; i < container->Size; ++i)
+            foreach (var inventoryType in _gameDataHolder.DefaultInventoryTypes)
             {
-                var item = container->GetInventorySlot(i);
-                if (item != null && item->ItemId != 0)
-                {
-                    var key = (item->ItemId, item->Flags.HasFlag(InventoryItem.ItemFlags.HighQuality));
-                    if (!inventoryItems.TryGetValue(key, out var list))
-                    {
-                        list = new List<EquipmentStats>();
-                        inventoryItems[key] = list;
-                    }
+                var container = inventoryManager->GetInventoryContainer(inventoryType);
+                if (container == null)
+                    continue;
 
-                    list.Add(FetchMateriaStats(item));
+                for (int i = 0; i < container->Size; ++i)
+                {
+                    var item = container->GetInventorySlot(i);
+                    if (item != null && item->ItemId != 0)
+                    {
+                        bool hq = item->Flags.HasFlag(InventoryItem.ItemFlags.HighQuality);
+                        var key = (item->ItemId, hq);
+                        if (!inventoryItems.TryGetValue(key, out var list))
+                        {
+                            list = new List<EquipmentStats>();
+                            inventoryItems[key] = list;
+                        }
+
+                        EquipmentStats stats = FetchMateriaStats(item);
+                        list.Add(stats);
+                        slots.Add(new InventorySlot(inventoryType, i, item->ItemId, hq, stats));
+                    }
                 }
             }
         }
 
-        return inventoryItems;
+        Dictionary<EClassJob, byte> levels = new();
+        foreach (var classJob in _classJobToArrayIndex.Keys)
+            levels[classJob] = GetLevel(classJob);
+
+        return new InventorySnapshot { Items = inventoryItems, Slots = slots, Levels = levels };
     }
 
     private unsafe EquipmentStats FetchMateriaStats(InventoryItem* item)
@@ -447,10 +444,11 @@ public sealed class GearsetterPlugin : IDalamudPlugin
     internal unsafe byte GetLevel(EClassJob classJob)
     {
         var playerState = PlayerState.Instance();
-        if (playerState == null)
+        if (playerState == null || !_classJobToArrayIndex.TryGetValue(classJob, out byte index))
             return 0;
 
-        return (byte)playerState->ClassJobLevels[_classJobToArrayIndex[classJob]];
+        var levels = playerState->ClassJobLevels;
+        return index < levels.Length ? (byte)levels[index] : (byte)0;
     }
 
     public void Dispose()

@@ -22,15 +22,22 @@ internal sealed class ItemList
     public required EClassJob ClassJob { get; init; }
     public required EEquipSlotCategory EquipSlotCategory { get; init; }
     public required uint ItemUiCategory { get; init; }
+    /// <summary>
+    /// 只放基礎項；<see cref="GameDataHolder"/> 建構完成後不再改動（背景評估、瀏覽器、IPC 同時讀）。
+    /// 要含持有物的清單一律用 <see cref="WithInventory"/> 另建一份。
+    /// </summary>
     public required List<BaseItem> Items { get; set; }
     public EBaseParam PrimaryStat { get; set; }
     public IReadOnlyList<EBaseParam> SubstatPriorities { get; private set; } = new List<EBaseParam>();
+
+    private Dictionary<(uint ItemId, bool Hq), BaseItem>? _itemIndex;
 
     public void Sort()
     {
         Items = Items
             .OrderDescending(new ItemComparer(SubstatPriorities))
             .ToList();
+        _itemIndex = null;
     }
 
     public void UpdateStats(Dictionary<EClassJob, EBaseParam> primaryStats, Configuration configuration)
@@ -62,22 +69,28 @@ internal sealed class ItemList
                 .Cast<BaseItem>()
                 .ToList();
         }
+
+        _itemIndex = null;
     }
 
-    public void ApplyFromInventory(Dictionary<(uint ItemId, bool Hq), List<EquipmentStats>> inventoryItems,
+    /// <summary>
+    /// 回傳新清單：基礎項在前、持有項依背包順序接在後面，再穩定排序（比較相同時基礎項在前）。
+    /// 不改 <see cref="Items"/>，可在任何執行緒呼叫。
+    /// </summary>
+    public List<BaseItem> WithInventory(Dictionary<(uint ItemId, bool Hq), List<EquipmentStats>> inventoryItems,
         bool includeWithoutMateria)
     {
+        var index = _itemIndex ??= BuildItemIndex();
+        List<BaseItem> result = new(Items);
         foreach (var inventoryItem in inventoryItems)
         {
-            var basicItem = Items.SingleOrDefault(x =>
-                x.ItemId == inventoryItem.Key.ItemId && x.Hq == inventoryItem.Key.Hq);
-            if (basicItem == null)
+            if (!index.TryGetValue(inventoryItem.Key, out var basicItem))
                 continue;
 
             foreach (var inventoryStats in inventoryItem.Value)
             {
                 if (includeWithoutMateria || inventoryStats.HasMateria())
-                    Items.Add(
+                    result.Add(
                         new InventoryItem(basicItem.Item, basicItem.Hq, inventoryStats, basicItem.ClassJob, basicItem.SourceIds)
                         {
                             PrimaryStat = basicItem.Stats.Get(PrimaryStat)
@@ -85,12 +98,17 @@ internal sealed class ItemList
             }
         }
 
-        Sort();
+        return result
+            .OrderDescending(new ItemComparer(SubstatPriorities))
+            .ToList();
     }
 
-    public void ClearFromInventory()
+    private Dictionary<(uint ItemId, bool Hq), BaseItem> BuildItemIndex()
     {
-        Items.RemoveAll(x => x is InventoryItem);
+        Dictionary<(uint ItemId, bool Hq), BaseItem> index = new();
+        foreach (var item in Items)
+            index.TryAdd((item.ItemId, item.Hq), item);
+        return index;
     }
 
     private sealed class ItemComparer(IReadOnlyList<EBaseParam> substatPriorities) : IComparer<BaseItem>
@@ -128,8 +146,8 @@ internal sealed class ItemList
                 return vitalityA.CompareTo(vitalityB);
 
             // sum of relevant substats
-            int sumOfSubstatsA = substatPriorities.Sum(x => a.Stats.Get(x));
-            int sumOfSubstatsB = substatPriorities.Sum(x => b.Stats.Get(x));
+            int sumOfSubstatsA = SumOfSubstats(a);
+            int sumOfSubstatsB = SumOfSubstats(b);
 
             // some relics have no substats in the sheets, since they can be allocated dynamically
             // they are -generally- better/equal to any other weapon on that ilvl
@@ -172,6 +190,14 @@ internal sealed class ItemList
 
             // fallback
             return string.CompareOrdinal(a.Name, b.Name);
+        }
+
+        private int SumOfSubstats(BaseItem item)
+        {
+            int sum = 0;
+            foreach (EBaseParam substat in substatPriorities)
+                sum += item.Stats.Get(substat);
+            return sum;
         }
 
         private static bool TryGetPreferredItemPriority(BaseItem self, BaseItem other, out byte priority)

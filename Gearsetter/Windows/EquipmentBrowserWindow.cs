@@ -46,7 +46,7 @@ internal sealed class EquipmentBrowserWindow : LWindow, IDisposable
     private bool _onlyShowEquippableItems;
     private bool _hideNormalQualityItems = true;
 
-    // Cache for GetAllInventoryItems(): that call re-scans all 4 bags + the full
+    // Cache for TakeInventorySnapshot(): that call re-scans all 4 bags + the full
     // armoury chest and recalculates materia stats per item, which used to run on
     // every single ImGui frame while this window was open. Recompute only when the
     // inventory actually changed (IGameInventory.InventoryChanged) or, as a safety
@@ -54,6 +54,11 @@ internal sealed class EquipmentBrowserWindow : LWindow, IDisposable
     private Dictionary<(uint ItemId, bool Hq), List<EquipmentStats>> _cachedInventoryItems = new();
     private bool _inventoryDirty = true;
     private DateTime _lastInventoryRefresh = DateTime.MinValue;
+
+    // 要畫的列（已套用持有物、排序、篩選）；鍵沒變就沿用，不每幀重排。背包快取換新時字典參考跟著換。
+    private List<BaseItem> _visibleRows = [];
+    private (ItemList? List, Dictionary<(uint ItemId, bool Hq), List<EquipmentStats>>? Inventory, bool OnlyOwned,
+        bool HideNq, byte MaxLevel) _visibleRowsKey;
 
     public EquipmentBrowserWindow(GearsetterPlugin plugin,
         IDalamudPluginInterface pluginInterface,
@@ -103,7 +108,7 @@ internal sealed class EquipmentBrowserWindow : LWindow, IDisposable
     {
         if (_inventoryDirty || DateTime.UtcNow - _lastInventoryRefresh > MinInventoryRefreshInterval)
         {
-            _cachedInventoryItems = _plugin.GetAllInventoryItems();
+            _cachedInventoryItems = _plugin.TakeInventorySnapshot().Items;
             _inventoryDirty = false;
             _lastInventoryRefresh = DateTime.UtcNow;
         }
@@ -164,69 +169,75 @@ internal sealed class EquipmentBrowserWindow : LWindow, IDisposable
         ImGui.SameLine();
         ImGui.Checkbox("Hide normal quality items".Loc(), ref _hideNormalQualityItems);
 
-        Dictionary<(uint ItemId, bool Hq), List<EquipmentStats>> ownedItems = GetCachedInventoryItems();
-        try
+        byte maxLevel = byte.MaxValue;
+        if (_onlyShowEquippableItems)
+            maxLevel = _plugin.GetLevel(_selectedClassJob);
+
+        List<BaseItem> rows = GetVisibleRows(itemList, maxLevel);
+
+        bool includeDamage = _selectedEquipmentCategory is EEquipSlotCategory.OneHandedMainHand
+                                 or EEquipSlotCategory.Shield
+                                 or EEquipSlotCategory.TwoHandedMainHand
+                             && !itemList.ClassJob.IsCrafter()
+                             && !itemList.ClassJob.IsGatherer();
+
+        var hoverColorPtr = ImGui.GetStyleColorVec4(ImGuiCol.HeaderHovered);
+        var hoverColor = new Vector4(hoverColorPtr->X, hoverColorPtr->Y, hoverColorPtr->Z, 0.3f);
+
+        if (ImGui.BeginTable("ItemList", 3 + (includeDamage ? 1 : 0) + itemList.SubstatPriorities.Count,
+                ImGuiTableFlags.Borders | ImGuiTableFlags.Resizable))
         {
-            itemList.ApplyFromInventory(ownedItems, _onlyShowOwnedItems);
+            ImGui.TableSetupColumn("Name".Loc(), ImGuiTableColumnFlags.None, 300);
+            ImGui.TableSetupColumn("###ItemSource", ImGuiTableColumnFlags.WidthFixed, 20);
+            ImGui.TableSetupColumn("Level".Loc(), ImGuiTableColumnFlags.WidthFixed, 50);
+            if (includeDamage)
+                ImGui.TableSetupColumn("Damage".Loc(), ImGuiTableColumnFlags.WidthFixed, 50);
+            foreach (var substat in itemList.SubstatPriorities)
+                ImGui.TableSetupColumn(_dataHolder.StatNames.GetValueOrDefault(substat, substat.ToString()),
+                    ImGuiTableColumnFlags.WidthFixed, 50);
 
-            byte maxLevel = byte.MaxValue;
-            if (_onlyShowEquippableItems)
-                maxLevel = _plugin.GetLevel(_selectedClassJob);
+            ImGui.TableHeadersRow();
 
-            bool includeDamage = _selectedEquipmentCategory is EEquipSlotCategory.OneHandedMainHand
-                                     or EEquipSlotCategory.Shield
-                                     or EEquipSlotCategory.TwoHandedMainHand
-                                 && !itemList.ClassJob.IsCrafter()
-                                 && !itemList.ClassJob.IsGatherer();
-
-            var hoverColorPtr = ImGui.GetStyleColorVec4(ImGuiCol.HeaderHovered);
-            var hoverColor = new Vector4(hoverColorPtr->X, hoverColorPtr->Y, hoverColorPtr->Z, 0.3f);
-
-            if (ImGui.BeginTable("ItemList", 3 + (includeDamage ? 1 : 0) + itemList.SubstatPriorities.Count,
-                    ImGuiTableFlags.Borders | ImGuiTableFlags.Resizable))
+            ImGui.PushStyleColor(ImGuiCol.HeaderHovered, hoverColor);
+            var clipper = ImGui.ImGuiListClipper();
+            try
             {
-                ImGui.TableSetupColumn("Name".Loc(), ImGuiTableColumnFlags.None, 300);
-                ImGui.TableSetupColumn("###ItemSource", ImGuiTableColumnFlags.WidthFixed, 20);
-                ImGui.TableSetupColumn("Level".Loc(), ImGuiTableColumnFlags.WidthFixed, 50);
-                if (includeDamage)
-                    ImGui.TableSetupColumn("Damage".Loc(), ImGuiTableColumnFlags.WidthFixed, 50);
-                foreach (var substat in itemList.SubstatPriorities)
-                    ImGui.TableSetupColumn(_dataHolder.StatNames.GetValueOrDefault(substat, substat.ToString()),
-                        ImGuiTableColumnFlags.WidthFixed, 50);
-
-                ImGui.TableHeadersRow();
-
-                ImGui.PushStyleColor(ImGuiCol.HeaderHovered, hoverColor);
-                foreach (var item in itemList.Items.DistinctBy(x => new
-                             { x.ItemId, x.Hq, Stats = x.Stats.GetHashCode() }))
+                clipper.Begin(rows.Count);
+                while (clipper.Step())
                 {
-                    DrawItemRow(item, maxLevel, includeDamage, itemList);
+                    for (int i = Math.Max(0, clipper.DisplayStart); i < clipper.DisplayEnd && i < rows.Count; ++i)
+                        DrawItemRow(rows[i], includeDamage, itemList);
                 }
-
-                ImGui.PopStyleColor();
-                ImGui.EndTable();
             }
-        }
-        finally
-        {
-            itemList.ClearFromInventory();
+            finally
+            {
+                clipper.End();
+                clipper.Destroy();
+            }
+
+            ImGui.PopStyleColor();
+            ImGui.EndTable();
         }
     }
 
-    private void DrawItemRow(BaseItem item, byte maxLevel, bool includeDamage, ItemList itemList)
+    private List<BaseItem> GetVisibleRows(ItemList itemList, byte maxLevel)
     {
-        if (item is not InventoryItem)
-        {
-            if (_onlyShowOwnedItems)
-                return;
-        }
+        var inventory = GetCachedInventoryItems();
+        var key = (itemList, inventory, _onlyShowOwnedItems, _hideNormalQualityItems, maxLevel);
+        if (_visibleRowsKey == key)
+            return _visibleRows;
 
-        if (item.Level > maxLevel)
-            return;
+        _visibleRows = itemList.WithInventory(inventory, _onlyShowOwnedItems)
+            .Where(item => item is InventoryItem || !_onlyShowOwnedItems)
+            .Where(item => item.Level <= maxLevel)
+            .Where(item => !_hideNormalQualityItems || item is not { CanBeHq: true, Hq: false })
+            .ToList();
+        _visibleRowsKey = key;
+        return _visibleRows;
+    }
 
-        if (_hideNormalQualityItems && item is { CanBeHq: true, Hq: false })
-            return;
-
+    private void DrawItemRow(BaseItem item, bool includeDamage, ItemList itemList)
+    {
         ImGui.TableNextRow();
 
         if (ImGui.TableNextColumn())

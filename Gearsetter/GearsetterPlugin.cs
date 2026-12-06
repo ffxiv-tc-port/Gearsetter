@@ -118,7 +118,7 @@ public sealed class GearsetterPlugin : IDalamudPlugin
             if ((grandCompany == GrandCompany.Maelstrom && territory == 128) ||
                 (grandCompany == GrandCompany.TwinAdder && territory == 132) ||
                 (grandCompany == GrandCompany.ImmortalFlames && territory == 130))
-                ShowUpgrades();
+                ShowUpgrades(automatic: true);
         }
         catch (Exception e)
         {
@@ -138,16 +138,28 @@ public sealed class GearsetterPlugin : IDalamudPlugin
         ShowUpgrades(level);
     }
 
-    private unsafe void ShowUpgrades(byte? level = null)
+    /// <summary>
+    /// <paramref name="automatic"/>＝進城自動提示：資料沒載入就安靜跳過、沒有建議也不印「都沒有可以升級」；
+    /// 手動 /gup 資料沒載入時印一行說明。
+    /// </summary>
+    private unsafe void ShowUpgrades(byte? level = null, bool automatic = false)
     {
         DateTime start = DateTime.Now;
+        bool onlyCurrentJob = level != null;
+        uint? currentClassJob = _objectTable.LocalPlayer?.ClassJob.RowId;
+        var gearsetModule = RaptureGearsetModule.Instance();
+        if (!_clientState.IsLoggedIn || gearsetModule == null || !IsInventoryLoaded() ||
+            (onlyCurrentJob && currentClassJob == null))
+        {
+            if (automatic)
+                _pluginLog.Information("Skipping automatic upgrade check: character or inventory data not loaded yet.");
+            else
+                _chatGui.Print("Character or inventory data isn't loaded yet. Please try again in a moment.".Loc());
+            return;
+        }
+
         InventorySnapshot inventory = TakeInventorySnapshot();
 
-        var gearsetModule = RaptureGearsetModule.Instance();
-        if (gearsetModule == null)
-            return;
-
-        bool onlyCurrentJob = level != null;
         if (onlyCurrentJob)
             _chatGui.Print("Checking only gearsets for your current class/job...".Loc());
 
@@ -157,7 +169,7 @@ public sealed class GearsetterPlugin : IDalamudPlugin
             var gearset = gearsetModule->GetGearset(i);
             if (gearset != null && gearset->Flags.HasFlag(RaptureGearsetModule.GearsetFlag.Exists))
             {
-                if (onlyCurrentJob && gearset->ClassJob != _objectTable.LocalPlayer!.ClassJob.RowId)
+                if (onlyCurrentJob && gearset->ClassJob != currentClassJob)
                     continue;
 
                 var gearsetData = PrepareGearset(gearset);
@@ -178,7 +190,7 @@ public sealed class GearsetterPlugin : IDalamudPlugin
                 foreach (GearsetData gearset in gearsets)
                     anyUpgrade |= HandleGearset(gearset, inventory, level);
 
-                if (!anyUpgrade)
+                if (!anyUpgrade && !automatic)
                     _chatGui.Print("All your gearsets are OK.".Loc());
 
                 _pluginLog.Information($"Evaluating gearsets took {DateTime.Now - start}");
@@ -394,6 +406,17 @@ public sealed class GearsetterPlugin : IDalamudPlugin
         }
 
         return new RecommendedItemChange(baseItem.ItemId, null, null, targetSlot, text);
+    }
+
+    private static unsafe bool IsInventoryLoaded()
+    {
+        InventoryManager* inventoryManager = InventoryManager.Instance();
+        if (inventoryManager == null)
+            return false;
+
+        var bag = inventoryManager->GetInventoryContainer(InventoryType.Inventory1);
+        var equipped = inventoryManager->GetInventoryContainer(InventoryType.EquippedItems);
+        return bag != null && bag->IsLoaded && equipped != null && equipped->IsLoaded;
     }
 
     /// <summary>只能在框架執行緒呼叫；回傳的快照可交給任何執行緒。取不到的容器略過。</summary>

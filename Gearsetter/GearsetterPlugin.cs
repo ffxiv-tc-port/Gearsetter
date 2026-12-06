@@ -74,7 +74,7 @@ public sealed class GearsetterPlugin : IDalamudPlugin
 
         _configuration = configuration;
         _gearStatsCalculator = new GearStatsCalculator(dataManager);
-        _gameDataHolder = new GameDataHolder(dataManager, _configuration, _gearStatsCalculator);
+        _gameDataHolder = new GameDataHolder(dataManager, _configuration, _gearStatsCalculator, _pluginLog);
         _equipmentBrowserWindow = new EquipmentBrowserWindow(this, _pluginInterface, _gameDataHolder, _clientState, _chatGui, _dataManager, gameInventory, _objectTable);
         _windowSystem.AddWindow(_equipmentBrowserWindow);
         _configWindow = new ConfigWindow(_pluginInterface, _configuration);

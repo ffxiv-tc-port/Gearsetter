@@ -23,7 +23,7 @@ internal sealed class GameDataHolder
     private readonly HashSet<(EClassJob ClassJob, uint ItemId, bool Hq)> _knownItems;
 
     public GameDataHolder(IDataManager dataManager, Configuration configuration,
-        GearStatsCalculator gearStatsCalculator)
+        GearStatsCalculator gearStatsCalculator, IPluginLog pluginLog)
     {
         _configuration = configuration;
         _gearStatsCalculator = gearStatsCalculator;
@@ -154,6 +154,21 @@ internal sealed class GameDataHolder
         _knownItems = _allItemLists
             .SelectMany(list => list.Items.Select(item => (list.ClassJob, item.ItemId, item.Hq)))
             .ToHashSet();
+
+        WarnOnAmbiguousLookups(pluginLog);
+    }
+
+    /// <summary>
+    /// 清單以（職業、部位、道具分類）分組，查詢卻只用兩個鍵的 SingleOrDefault；改版多出一種組合就會擲。
+    /// 這裡只記 Warning 提早發現，不改查詢語意。
+    /// </summary>
+    private void WarnOnAmbiguousLookups(IPluginLog pluginLog)
+    {
+        foreach (var group in _allItemLists.GroupBy(x => (x.ClassJob, x.EquipSlotCategory)).Where(x => x.Count() > 1))
+            pluginLog.Warning($"Multiple item lists for {group.Key.ClassJob} / {group.Key.EquipSlotCategory} (item UI categories: {string.Join(", ", group.Select(x => x.ItemUiCategory))}); lookups by equip slot will fail.");
+
+        foreach (var group in _allItemLists.GroupBy(x => (x.ClassJob, x.ItemUiCategory)).Where(x => x.Count() > 1))
+            pluginLog.Warning($"Multiple item lists for {group.Key.ClassJob} / item UI category {group.Key.ItemUiCategory} (equip slots: {string.Join(", ", group.Select(x => x.EquipSlotCategory))}); the equipment browser category list will fail.");
     }
 
     public IReadOnlyList<(EClassJob ClassJob, string Name)> ClassJobNames { get; }

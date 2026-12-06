@@ -104,6 +104,13 @@ internal sealed class GameDataHolder
             .Select(x => (x.RowId, x.Name.ToString()))
             .ToList();
 
+        var baseParams = dataManager.GetExcelSheet<BaseParam>();
+        StatNames = FallbackStatNames.ToDictionary(x => x.Key, x =>
+        {
+            string name = baseParams.GetRowOrDefault((uint)x.Key)?.Name.ExtractText() ?? string.Empty;
+            return string.IsNullOrWhiteSpace(name) ? x.Value : name;
+        }).AsReadOnly();
+
         _allItemLists =
             dataManager.GetExcelSheet<Item>()
                 .Where(x => x.RowId > 1600) // exclude outdated names
@@ -153,7 +160,10 @@ internal sealed class GameDataHolder
     public IReadOnlyList<(uint ItemUiCategory, string Name)> ItemUiCategoryNames { get; }
     public Dictionary<EClassJob, EBaseParam> PrimaryStats { get; }
 
-    public Dictionary<EBaseParam, string> StatNames { get; } = new()
+    /// <summary>副屬性欄名：優先讀用戶端語言的 BaseParam 名稱，讀不到才用下面的英文縮寫。</summary>
+    public IReadOnlyDictionary<EBaseParam, string> StatNames { get; }
+
+    private static readonly Dictionary<EBaseParam, string> FallbackStatNames = new()
     {
         { EBaseParam.Crit, "Crit" },
         { EBaseParam.DirectHit, "DH" },

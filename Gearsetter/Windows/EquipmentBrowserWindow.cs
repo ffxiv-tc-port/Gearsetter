@@ -9,6 +9,7 @@ using Dalamud.Game.Text;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Interface;
 using Dalamud.Interface.Colors;
+using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -89,12 +90,16 @@ internal sealed class EquipmentBrowserWindow : LWindow, IDisposable
             .ToArray();
         UpdateEquipmentCategories();
 
-        Size = new Vector2(800, 500);
         SizeCondition = ImGuiCond.FirstUseEver;
-        SizeConstraints = new WindowSizeConstraints
-        {
-            MinimumSize = new Vector2(800, 500)
-        };
+    }
+
+    // Size／SizeConstraints 會被 Window 再乘一次 GlobalScale，所以先除掉；建構子沒有 ImGui context，只能在這裡算。
+    public override void PreDraw()
+    {
+        Vector2 size = new Vector2(800, 500) * (ImGui.GetFontSize() / 16f / ImGuiHelpers.GlobalScale);
+        Size = size;
+        SizeConstraints = new WindowSizeConstraints { MinimumSize = size };
+        base.PreDraw();
     }
 
     public void Dispose()
@@ -187,14 +192,17 @@ internal sealed class EquipmentBrowserWindow : LWindow, IDisposable
         if (ImGui.BeginTable("ItemList", 3 + (includeDamage ? 1 : 0) + itemList.SubstatPriorities.Count,
                 ImGuiTableFlags.Borders | ImGuiTableFlags.Resizable))
         {
+            // 固定欄寬取「表頭」與「最寬的值」較大者，CalcTextSize 已隨字級縮放。
             ImGui.TableSetupColumn("Name".Loc(), ImGuiTableColumnFlags.None, 300);
-            ImGui.TableSetupColumn("###ItemSource", ImGuiTableColumnFlags.WidthFixed, 20);
-            ImGui.TableSetupColumn("Level".Loc(), ImGuiTableColumnFlags.WidthFixed, 50);
+            ImGui.TableSetupColumn("###ItemSource", ImGuiTableColumnFlags.WidthFixed, 20 * ImGui.GetFontSize() / 16);
+            ImGui.TableSetupColumn("Level".Loc(), ImGuiTableColumnFlags.WidthFixed, ColumnWidth("Level".Loc(), "100 (999)"));
             if (includeDamage)
-                ImGui.TableSetupColumn("Damage".Loc(), ImGuiTableColumnFlags.WidthFixed, 50);
+                ImGui.TableSetupColumn("Damage".Loc(), ImGuiTableColumnFlags.WidthFixed, ColumnWidth("Damage".Loc(), "999"));
             foreach (var substat in itemList.SubstatPriorities)
-                ImGui.TableSetupColumn(_dataHolder.StatNames.GetValueOrDefault(substat, substat.ToString()),
-                    ImGuiTableColumnFlags.WidthFixed, 50);
+            {
+                string header = _dataHolder.StatNames.GetValueOrDefault(substat, substat.ToString());
+                ImGui.TableSetupColumn(header, ImGuiTableColumnFlags.WidthFixed, ColumnWidth(header, "9999 +99 " + SeIconChar.Debuff.ToIconString()));
+            }
 
             ImGui.TableHeadersRow();
 
@@ -219,6 +227,9 @@ internal sealed class EquipmentBrowserWindow : LWindow, IDisposable
             ImGui.EndTable();
         }
     }
+
+    private static float ColumnWidth(string header, string widestValue)
+        => Math.Max(ImGui.CalcTextSize(header).X, ImGui.CalcTextSize(widestValue).X);
 
     private List<BaseItem> GetVisibleRows(ItemList itemList, byte maxLevel)
     {

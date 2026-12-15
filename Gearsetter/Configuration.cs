@@ -17,6 +17,19 @@ internal sealed class Configuration : IPluginConfiguration
     public List<EBaseParam> StatPriorityCrafter { get; set; } = new();
     public List<EBaseParam> StatPriorityGatherer { get; set; } = new();
 
+    /// <summary>設定檔把某份清單寫成 null 時補回 <see cref="Create"/> 的預設；空清單與缺鍵照舊是空的。</summary>
+    public void RestoreNullLists()
+    {
+        Configuration defaults = Create();
+        StatPriorityTanks ??= defaults.StatPriorityTanks;
+        StatPriorityHealer ??= defaults.StatPriorityHealer;
+        StatPriorityMelee ??= defaults.StatPriorityMelee;
+        StatPriorityPhysicalRanged ??= defaults.StatPriorityPhysicalRanged;
+        StatPriorityCaster ??= defaults.StatPriorityCaster;
+        StatPriorityCrafter ??= defaults.StatPriorityCrafter;
+        StatPriorityGatherer ??= defaults.StatPriorityGatherer;
+    }
+
     public static Configuration Create()
     {
         // this isn't ideal in all cases, but it's a starting point in case we ever want to make this class-specific

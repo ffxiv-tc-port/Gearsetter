@@ -1,3 +1,5 @@
+> 本插件已於 2026-12 退役，不再更新。
+
 # Gearsetter
 
 [Gearsetter](https://github.com/VeraNala/Gearsetter) 的台服移植版，查詢各職業可換裝的裝備升級。
